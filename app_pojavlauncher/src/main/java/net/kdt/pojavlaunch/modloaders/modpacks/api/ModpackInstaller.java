@@ -29,6 +29,7 @@ public class ModpackInstaller {
         // Build a new minecraft instance, folder first
         LoaderInstaller loaderInstaller;
         Instance instance = Instances.createInstance(i-> i.name = title, modpackName.substring(0, Math.min(16,modpackName.length())));
+        boolean completed = false;
         try {
             // Install the modpack
             loaderInstaller = installFunction.installModpack(modpackFile, instance.getGameDirectory());
@@ -52,10 +53,18 @@ public class ModpackInstaller {
                 instance.installer.start();
             }
             else ContextExecutor.executeActivity(activity -> Toast.makeText(activity, R.string.modpack_install_toast_success, Toast.LENGTH_SHORT).show());
-        } catch (IOException e) {
-            Instances.removeInstance(instance);
-            throw e;
+            completed = true;
+        } catch (Throwable e) {
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("Modpack installation failed", e);
         } finally {
+            if (!completed && instance != null) {
+                try {
+                    Instances.removeInstance(instance);
+                } catch (Throwable cleanupError) {
+                    // The original installation error is more useful to the user.
+                }
+            }
             modpackFile.delete();
             ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
         }

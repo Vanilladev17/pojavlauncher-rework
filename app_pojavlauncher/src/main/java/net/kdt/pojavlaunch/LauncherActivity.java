@@ -5,6 +5,7 @@ import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -234,6 +235,14 @@ public class LauncherActivity extends BaseActivity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == ToolsUpdateChecker.REQUEST_UNKNOWN_APP_SOURCES) {
+            ToolsUpdateChecker.onUnknownAppsSettingsResult(this);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         ContextExecutor.clearActivity();
@@ -291,8 +300,26 @@ public class LauncherActivity extends BaseActivity {
     }
 
     public void askForPermission(int minApi, final String permission) {
-        if(Build.VERSION.SDK_INT < minApi) return;
-        mRequestPermissionLauncher.launch(permission);
+        if (permission == null) return;
+        if (checkForPermission(minApi, permission)) return;
+        if (Build.VERSION.SDK_INT >= 23 && !ActivityCompat.shouldShowRequestPermissionRationale(this, permission)) {
+            // After "Don't ask again" Android ignores repeated requests. Keep the flow alive and
+            // let the user grant access in system settings rather than silently doing nothing.
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.notification_permission_dialog_title)
+                    .setMessage(R.string.notification_permission_rationale)
+                    .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                        Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return;
+        }
+        ActivityResultLauncher<String> launcher = mRequestPermissionLauncher;
+        if (launcher != null) launcher.launch(permission);
+        else ActivityCompat.requestPermissions(this, new String[]{permission}, 1001);
     }
     public boolean checkForPermission(int minApi, final String permission) {
         return Build.VERSION.SDK_INT < minApi ||

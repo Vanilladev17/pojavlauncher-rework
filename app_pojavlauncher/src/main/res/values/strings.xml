@@ -668,9 +668,15 @@
     <string name="update_check_failed">Failed to check for updates</string>
     <string name="update_up_to_date">You are on the latest version</string>
     <string name="update_downloading">Downloading update…</string>
+    <string name="update_install_permission_title">Allow app installation</string>
+    <string name="update_install_permission_message">Android requires permission to install apps from unknown sources. Open the system setting, allow it for PojavLauncher, then return here to continue the update.</string>
+    <string name="update_install_permission_open">Open setting</string>
+    <string name="update_install_permission_denied">Installation permission is still disabled. Allow unknown apps in system settings and try again.</string>
     <string name="mcl_button_mod_catalog">Mod catalogue</string>
     <string name="hint_search_mod">Search mods on Modrinth</string>
     <string name="search_mod_error">Failed to find mods</string>
     <string name="search_mod_no_result">No mods found</string>
     <string name="mod_catalog_no_instance">Select a profile first</string>
+    <string name="mod_versions_unavailable">Нет совместимых версий мода. Измените фильтры или попробуйте позже.</string>
+    <string name="notification_permission_rationale">Разрешение уведомлений было запрещено. Откройте настройки приложения и разрешите уведомления вручную.</string>
 </resources>

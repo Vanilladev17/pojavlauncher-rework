@@ -1,6 +1,7 @@
 package net.kdt.pojavlaunch.modloaders.modpacks.api;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.kdt.mcgui.ProgressLayout;
 
@@ -19,6 +20,7 @@ import net.kdt.pojavlaunch.modloaders.modpacks.api.modloader.Lwjgl3ifyLoaderInst
 import net.kdt.pojavlaunch.modloaders.modpacks.models.Constants;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.ModDetail;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.ModItem;
+import net.kdt.pojavlaunch.modloaders.modpacks.models.ModVersionUtils;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.ModrinthIndex;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.SearchFilters;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.SearchResult;
@@ -31,6 +33,7 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Locale;
 import java.util.zip.ZipFile;
 
 public class ModrinthApi implements ModpackApi{
@@ -41,7 +44,8 @@ public class ModrinthApi implements ModpackApi{
 
     @Override
     public SearchResult searchMod(SearchFilters searchFilters, SearchResult previousPageResult) {
-        ModrinthSearchResult modrinthSearchResult = (ModrinthSearchResult) previousPageResult;
+        ModrinthSearchResult modrinthSearchResult = previousPageResult instanceof ModrinthSearchResult
+                ? (ModrinthSearchResult) previousPageResult : null;
 
         // Fixes an issue where the offset being equal or greater than total_hits is ignored
         if (modrinthSearchResult != null && modrinthSearchResult.previousOffset >= modrinthSearchResult.totalResultCount) {
@@ -49,6 +53,7 @@ public class ModrinthApi implements ModpackApi{
             emptyResult.results = new ModItem[0];
             emptyResult.totalResultCount = modrinthSearchResult.totalResultCount;
             emptyResult.previousOffset = modrinthSearchResult.previousOffset;
+            emptyResult.hasMore = false;
             return emptyResult;
         }
 
@@ -62,8 +67,15 @@ public class ModrinthApi implements ModpackApi{
             facetString.append(String.format(",[\"versions:%s\"]", searchFilters.mcVersion));
         // Моды фильтруем по загрузчику: у модпаков своя категория (fabric/forge/...),
         // у модов Modrinth хранит загрузчик именно в categories
-        if(!searchFilters.isModpack && searchFilters.hasModLoader())
-            facetString.append(String.format(",[\"categories:%s\"]", searchFilters.modLoader.toLowerCase()));
+        if(!searchFilters.isModpack && searchFilters.hasModLoader()) {
+            String loader = searchFilters.modLoader.toLowerCase(Locale.ROOT);
+            if ("fabric".equals(loader)) {
+                // Inner facet values are OR-ed; Quilt is the Fabric-compatible catalogue entry.
+                facetString.append(",[\"categories:fabric\",\"categories:quilt\"]");
+            } else {
+                facetString.append(String.format(",[\"categories:%s\"]", loader));
+            }
+        }
         facetString.append("]");
         params.put("facets", facetString.toString());
         params.put("query", searchFilters.name);
@@ -93,78 +105,155 @@ public class ModrinthApi implements ModpackApi{
         modrinthSearchResult.previousOffset += responseHits.size();
         modrinthSearchResult.results = items;
         modrinthSearchResult.totalResultCount = response.get("total_hits").getAsInt();
+        modrinthSearchResult.hasMore = responseHits.size() > 0
+                && modrinthSearchResult.previousOffset < modrinthSearchResult.totalResultCount;
         return modrinthSearchResult;
     }
 
-    /** Загрузчики текущего поиска: в каталоге модов показываем только подходящие версии */
+    /** Загрузчик текущего поиска: в каталоге модов показываем только подходящие версии. */
     private static String getRequestedLoader(SearchFilters filters) {
         if (filters == null || filters.isModpack || !filters.hasModLoader()) return null;
-        return filters.modLoader.toLowerCase();
+        return filters.modLoader.toLowerCase(Locale.ROOT);
     }
 
-    /** Оставлен для совместимости с ModpackApi#getModDetails(ModItem) */
+    private static String getRequestedMcVersion(SearchFilters filters) {
+        return filters == null || !filters.hasMcVersion() ? null : filters.mcVersion;
+    }
+
+    /** Оставлен для совместимости с ModpackApi#getModDetails(ModItem). */
     @Override
     public ModDetail getModDetails(ModItem item) {
         return getModDetails(item, null);
     }
 
-    /**
-     * Версии проекта. Если задан загрузчик (fabric/forge/neoforge), в список попадают только
-     * версии с этим загрузчиком — иначе в каталоге модов можно поставить несовместимый файл.
-     */
+    /** Загружает все страницы версий и оставляет только совместимые релизы. */
     public ModDetail getModDetails(ModItem item, SearchFilters filters) {
-        return getModDetailsInternal(item, getRequestedLoader(filters));
+        return getModDetailsInternal(item, getRequestedLoader(filters), getRequestedMcVersion(filters));
     }
 
-    private ModDetail getModDetailsInternal(ModItem item, String loader) {
-
-        JsonArray response = mApiHandler.get(String.format("project/%s/version", item.id), JsonArray.class);
-        if(response == null) return null;
+    private ModDetail getModDetailsInternal(ModItem item, String loader, String mcVersion) {
+        if (item == null || item.id == null || item.id.isEmpty()) return null;
+        JsonArray response = getAllVersions(item.id);
+        if (response == null) return null;
 
         ArrayList<String> namesList = new ArrayList<>();
         ArrayList<String> mcNamesList = new ArrayList<>();
+        ArrayList<String[]> mcVariantsList = new ArrayList<>();
         ArrayList<String> urlsList = new ArrayList<>();
+        ArrayList<String> fileNamesList = new ArrayList<>();
         ArrayList<String> hashesList = new ArrayList<>();
 
-        for (int i=0; i<response.size(); ++i) {
-            JsonObject version = response.get(i).getAsJsonObject();
-            if (loader != null && version.get("loaders") != null) {
-                JsonArray loaders = version.getAsJsonArray("loaders");
-                boolean matches = false;
-                for (int l = 0; l < loaders.size(); l++) {
-                    String name = loaders.get(l).getAsString().toLowerCase();
-                    // Quilt-моды совместимы с Fabric-версиями
-                    if (name.equals(loader) || ("fabric".equals(loader) && name.equals("quilt"))) {
-                        matches = true;
-                        break;
-                    }
-                }
-                if (!matches) continue;
-            }
-            namesList.add(version.get("name").getAsString());
-            mcNamesList.add(version.get("game_versions").getAsJsonArray().get(0).getAsString());
-            urlsList.add(version.get("files").getAsJsonArray().get(0).getAsJsonObject().get("url").getAsString());
-            // Assume there may not be hashes, in case the API changes
-            JsonObject hashesMap = version.getAsJsonArray("files").get(0).getAsJsonObject()
-                    .get("hashes").getAsJsonObject();
-            if(hashesMap == null || hashesMap.get("sha1") == null){
-                hashesList.add(null);
-                continue;
-            }
+        for (int i = 0; i < response.size(); i++) {
+            JsonElement versionElement = response.get(i);
+            if (versionElement == null || !versionElement.isJsonObject()) continue;
+            JsonObject version = versionElement.getAsJsonObject();
+            String[] variants = readGameVersions(version);
+            if (loader != null && !hasLoader(version, loader)) continue;
+            if (mcVersion != null && !containsVersion(variants, mcVersion)) continue;
 
-            hashesList.add(hashesMap.get("sha1").getAsString());
-        }
+            JsonObject file = selectDownloadFile(version);
+            if (file == null) continue;
+            JsonElement nameElement = version.get("name");
+            if (nameElement == null || nameElement.isJsonNull()) continue;
 
-        if (namesList.isEmpty() && loader != null) {
-            // под фильтр ничего не подошло — показываем все версии, чтобы мод не выглядел пустым
-            return getModDetailsInternal(item, null);
+            namesList.add(nameElement.getAsString());
+            mcNamesList.add(variants.length > 0 ? variants[0] : "");
+            mcVariantsList.add(variants);
+            urlsList.add(file.get("url").getAsString());
+            JsonElement fileNameElement = file.get("filename");
+            fileNamesList.add(fileNameElement == null || fileNameElement.isJsonNull()
+                    ? "" : fileNameElement.getAsString());
+
+            JsonElement hashesElement = file.get("hashes");
+            JsonObject hashesMap = hashesElement != null && hashesElement.isJsonObject()
+                    ? hashesElement.getAsJsonObject() : null;
+            JsonElement sha1 = hashesMap == null ? null : hashesMap.get("sha1");
+            hashesList.add(sha1 == null || sha1.isJsonNull() ? null : sha1.getAsString());
         }
 
         String[] names = namesList.toArray(new String[0]);
         String[] mcNames = mcNamesList.toArray(new String[0]);
         String[] urls = urlsList.toArray(new String[0]);
         String[] hashes = hashesList.toArray(new String[0]);
-        return new ModDetail(item, names, mcNames, urls, hashes);
+        String[][] mcVariants = mcVariantsList.toArray(new String[0][]);
+        ModDetail detail = new ModDetail(item, names, mcNames, urls, hashes, mcVariants);
+        detail.versionFileNames = fileNamesList.toArray(new String[0]);
+        return detail;
+    }
+
+    /** The versions endpoint is paginated; one request can omit older releases. */
+    private JsonArray getAllVersions(String projectId) {
+        final int pageSize = 100;
+        JsonArray allVersions = new JsonArray();
+        int offset = 0;
+        while (true) {
+            HashMap<String, Object> params = new HashMap<>();
+            params.put("limit", pageSize);
+            params.put("offset", offset);
+            JsonArray page = mApiHandler.get(String.format("project/%s/version", projectId),
+                    params, JsonArray.class);
+            if (page == null) return null;
+            for (int i = 0; i < page.size(); i++) allVersions.add(page.get(i));
+            if (page.size() < pageSize) break;
+            offset += page.size();
+        }
+        return allVersions;
+    }
+
+    private static String[] readGameVersions(JsonObject version) {
+        JsonElement element = version.get("game_versions");
+        if (element == null || !element.isJsonArray()) return new String[0];
+        JsonArray array = element.getAsJsonArray();
+        String[] result = new String[array.size()];
+        for (int i = 0; i < result.length; i++) {
+            JsonElement value = array.get(i);
+            result[i] = value == null || value.isJsonNull() ? "" : value.getAsString();
+        }
+        return result;
+    }
+
+    private static boolean hasLoader(JsonObject version, String requestedLoader) {
+        JsonElement element = version.get("loaders");
+        if (element == null || !element.isJsonArray()) return false;
+        JsonArray loaders = element.getAsJsonArray();
+        for (int i = 0; i < loaders.size(); i++) {
+            JsonElement loaderElement = loaders.get(i);
+            if (loaderElement == null || loaderElement.isJsonNull()) continue;
+            String name = loaderElement.getAsString().toLowerCase(Locale.ROOT);
+            if (name.equals(requestedLoader)
+                    || ("fabric".equals(requestedLoader) && "quilt".equals(name))) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsVersion(String[] versions, String requested) {
+        for (String version : versions) {
+            if (ModVersionUtils.sameVersion(version, requested)) return true;
+        }
+        return false;
+    }
+
+    /** Prefer the primary file, but use another file if it has a usable URL. */
+    private static JsonObject selectDownloadFile(JsonObject version) {
+        JsonElement element = version.get("files");
+        if (element == null || !element.isJsonArray()) return null;
+        JsonArray files = element.getAsJsonArray();
+        JsonObject fallback = null;
+        for (int i = 0; i < files.size(); i++) {
+            JsonElement fileElement = files.get(i);
+            if (fileElement == null || !fileElement.isJsonObject()) continue;
+            JsonObject file = fileElement.getAsJsonObject();
+            if (!hasDownloadUrl(file)) continue;
+            if (fallback == null) fallback = file;
+            JsonElement primary = file.get("primary");
+            if (primary != null && !primary.isJsonNull() && primary.getAsBoolean()) return file;
+        }
+        return fallback;
+    }
+
+    private static boolean hasDownloadUrl(JsonObject file) {
+        JsonElement url = file.get("url");
+        return url != null && url.isJsonPrimitive() && !url.getAsString().isEmpty();
     }
 
     @Override

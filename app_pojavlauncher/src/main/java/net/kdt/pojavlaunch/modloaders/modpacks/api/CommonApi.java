@@ -47,70 +47,82 @@ public class CommonApi implements ModpackApi {
 
     @Override
     public SearchResult searchMod(SearchFilters searchFilters, SearchResult previousPageResult) {
-        CommonApiSearchResult commonApiSearchResult = (CommonApiSearchResult) previousPageResult;
-        // If there are no previous page results, create a new array. Otherwise, use the one from the previous page
-        SearchResult[] results = commonApiSearchResult == null ?
-                new SearchResult[mModpackApis.length] : commonApiSearchResult.searchResults;
-
-        int totalSize = 0;
-
-        Future<?>[] futures = new Future<?>[mModpackApis.length];
-        for(int i = 0; i < mModpackApis.length; i++) {
-            // If there is an array and its length is zero, this means that we've exhausted the results for this
-            // search query and we don't need to actually do the search
-            if(results[i] != null && results[i].results.length == 0) continue;
-            // If the previous page result is not null (aka the arrays aren't fresh)
-            // and the previous result is null, it means that na error has occured on the previous
-            // page. We lost contingency anyway, so don't bother requesting.
-            if(previousPageResult != null && results[i] == null) continue;
-            futures[i] = PojavApplication.sExecutorService.submit(new ApiDownloadTask(i, searchFilters,
-                    results[i]));
+        CommonApiSearchResult previousCommon = previousPageResult instanceof CommonApiSearchResult
+                ? (CommonApiSearchResult) previousPageResult : null;
+        SearchResult[] oldResults = previousCommon != null && previousCommon.searchResults != null
+                ? previousCommon.searchResults : new SearchResult[0];
+        SearchResult[] results = new SearchResult[mModpackApis.length];
+        SearchResult[] pageResults = new SearchResult[mModpackApis.length];
+        for (int i = 0; i < results.length; i++) {
+            results[i] = i < oldResults.length ? oldResults[i] : null;
         }
 
-        if(Thread.interrupted()) {
+        Future<?>[] futures = new Future<?>[mModpackApis.length];
+        boolean hasPendingRequest = false;
+        for (int i = 0; i < mModpackApis.length; i++) {
+            SearchResult previousSource = results[i];
+            if (previousCommon != null) {
+                if (previousSource == null || !previousSource.hasMore) continue;
+            }
+            futures[i] = PojavApplication.sExecutorService.submit(new ApiDownloadTask(i, searchFilters,
+                    previousSource));
+            hasPendingRequest = true;
+        }
+
+        if (Thread.interrupted()) {
             cancelAllFutures(futures);
             return null;
         }
-        boolean hasSuccessful = false;
-        // Count up all the results
-        for(int i = 0; i < mModpackApis.length; i++) {
+        boolean anySuccessful = false;
+        for (int i = 0; i < mModpackApis.length; i++) {
             Future<?> future = futures[i];
-            if(future == null) continue;
+            if (future == null) continue;
             try {
-                SearchResult searchResult = results[i] = (SearchResult) future.get();
-                if(searchResult != null) hasSuccessful = true;
-                else continue;
-                totalSize += searchResult.totalResultCount;
-            }catch (Exception e) {
+                SearchResult pageResult = (SearchResult) future.get();
+                pageResults[i] = pageResult;
+                if (pageResult == null) {
+                    results[i] = null;
+                } else {
+                    results[i] = pageResult;
+                    anySuccessful = true;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 cancelAllFutures(futures);
-                e.printStackTrace();
                 return null;
+            } catch (Exception e) {
+                // Keep successful results from the other endpoints.
+                e.printStackTrace();
+                results[i] = null;
             }
         }
-        if(!hasSuccessful) {
-            return null;
-        }
-        // Then build an array with all the mods
-        ArrayList<ModItem[]> filteredResults = new ArrayList<>(results.length);
+        if (hasPendingRequest && !anySuccessful) return null;
 
-        // Sanitize returned values
-        for(SearchResult result : results) {
-            if(result == null) continue;
-            ModItem[] searchResults = result.results;
-            // If the length is zero, we don't need to perform needless copies
-            if(searchResults.length == 0) continue;
+        int totalSize = 0;
+        boolean hasMore = false;
+        ArrayList<ModItem[]> filteredResults = new ArrayList<>(results.length);
+        for (int i = 0; i < results.length; i++) {
+            SearchResult result = results[i];
+            if (result != null) totalSize += result.totalResultCount;
+            // Fuse only this page, never the previous page of an exhausted endpoint.
+            SearchResult pageResult = pageResults[i];
+            if (pageResult == null) continue;
+            hasMore |= pageResult.hasMore;
+            ModItem[] searchResults = pageResult.results;
+            if (searchResults == null || searchResults.length == 0) continue;
             filteredResults.add(searchResults);
         }
         filteredResults.trimToSize();
-        if(Thread.interrupted()) return null;
+        if (Thread.interrupted()) return null;
 
         ModItem[] concatenatedItems = buildFusedResponse(filteredResults);
-        if(Thread.interrupted()) return null;
-        // Recycle or create new search result
-        if(commonApiSearchResult == null) commonApiSearchResult = new CommonApiSearchResult();
+        if (Thread.interrupted()) return null;
+        CommonApiSearchResult commonApiSearchResult = previousCommon;
+        if (commonApiSearchResult == null) commonApiSearchResult = new CommonApiSearchResult();
         commonApiSearchResult.searchResults = results;
         commonApiSearchResult.totalResultCount = totalSize;
         commonApiSearchResult.results = concatenatedItems;
+        commonApiSearchResult.hasMore = hasMore;
         return commonApiSearchResult;
     }
 

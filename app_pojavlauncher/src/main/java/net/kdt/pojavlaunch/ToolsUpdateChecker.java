@@ -36,6 +36,7 @@ public class ToolsUpdateChecker {
     private static final String LATEST_RELEASE_API = "https://api.github.com/repos/" + RELEASE_REPO + "/releases/latest";
     private static final String APK_ASSET_NAME = "PojavLauncher-Rework.apk";
     private static final String APK_CACHE_NAME = "rework_update.apk";
+    public static final int REQUEST_UNKNOWN_APP_SOURCES = 0x5255;
     /** Чтобы не спамить запросами: успешная проверка не чаще раза в 12 часов, ручная — всегда */
     private static final long CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L;
     private static final String PREF_LAST_CHECK = "reworkLastUpdateCheck";
@@ -256,26 +257,43 @@ public class ToolsUpdateChecker {
         connection.setConnectTimeout(20000);
         connection.setReadTimeout(60000);
         connection.setRequestProperty("User-Agent", "PojavLauncher-Rework-Updater");
+        File oldTarget = target;
+        File tempFile = new File(target.getAbsolutePath() + ".part");
+        if (tempFile.exists() && !tempFile.delete()) throw new IllegalStateException("Cannot clear partial update");
         try {
             int code = connection.getResponseCode();
             if (code != 200) throw new IllegalStateException("HTTP " + code);
-            File temp = new File(target.getAbsolutePath() + ".part");
             try (InputStream inputStream = connection.getInputStream();
-                 FileOutputStream outputStream = new FileOutputStream(temp)) {
+                 FileOutputStream outputStream = new FileOutputStream(tempFile)) {
                 byte[] buffer = new byte[65536];
                 int read;
                 while ((read = inputStream.read(buffer)) > 0) outputStream.write(buffer, 0, read);
             }
-            if (target.exists() && !target.delete()) {
-                // не критично: перезапишем ниже
+            if (oldTarget.exists() && !oldTarget.delete()) {
+                tempFile.delete();
+                throw new IllegalStateException("Cannot replace old update APK");
             }
-            if (!temp.renameTo(target)) throw new IllegalStateException("Cannot move downloaded APK");
+            if (!tempFile.renameTo(oldTarget)) throw new IllegalStateException("Cannot move downloaded APK");
+        } catch (Exception e) {
+            tempFile.delete();
+            throw e;
         } finally {
             connection.disconnect();
         }
     }
 
     private static void installApk(Activity activity, File apkFile) {
+        if (Build.VERSION.SDK_INT >= 26
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(activity)
+                    .setTitle(R.string.update_install_permission_title)
+                    .setMessage(R.string.update_install_permission_message)
+                    .setPositiveButton(R.string.update_install_permission_open, (dialog, which) ->
+                            openUnknownAppsSettings(activity))
+                    .setNegativeButton(R.string.update_later_button, null)
+                    .show();
+            return;
+        }
         try {
             Uri apkUri;
             if (Build.VERSION.SDK_INT >= 24) {
@@ -292,4 +310,28 @@ public class ToolsUpdateChecker {
             Tools.showError(activity, throwable);
         }
     }
+
+    private static void openUnknownAppsSettings(Activity activity) {
+        Intent settingsIntent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + activity.getPackageName()));
+        try {
+            // LauncherActivity handles this result and retries with the downloaded APK.
+            activity.startActivityForResult(settingsIntent, REQUEST_UNKNOWN_APP_SOURCES);
+        } catch (Throwable throwable) {
+            Tools.showError(activity, throwable);
+        }
+    }
+
+    /** Called by LauncherActivity after the unknown-apps setting returns. */
+    public static void onUnknownAppsSettingsResult(Activity activity) {
+        File apkFile = new File(activity.getCacheDir(), APK_CACHE_NAME);
+        if (!apkFile.isFile()) return;
+        if (Build.VERSION.SDK_INT >= 26
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(activity, R.string.update_install_permission_denied, Toast.LENGTH_LONG).show();
+            return;
+        }
+        installApk(activity, apkFile);
+    }
+
 }

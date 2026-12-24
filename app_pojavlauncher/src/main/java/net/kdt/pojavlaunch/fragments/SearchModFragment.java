@@ -38,6 +38,8 @@ import net.kdt.pojavlaunch.modloaders.modpacks.api.CommonApi;
 import net.kdt.pojavlaunch.modloaders.modpacks.api.ModpackApi;
 import net.kdt.pojavlaunch.modloaders.modpacks.api.ModrinthModApi;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.SearchFilters;
+import net.kdt.pojavlaunch.modloaders.modpacks.models.ModVersionUtils;
+import net.kdt.pojavlaunch.tasks.MoJsonExtras;
 import net.kdt.pojavlaunch.profiles.VersionSelectorDialog;
 import net.kdt.pojavlaunch.progresskeeper.ProgressKeeper;
 import net.kdt.pojavlaunch.progresskeeper.TaskCountListener;
@@ -96,19 +98,15 @@ public class SearchModFragment extends Fragment implements ModItemAdapter.Search
             if (fileName == null) return;
             File outFile = new File(Tools.DIR_CACHE, fileName + ".cf");
             ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, R.string.multirt_progress_caching);
-            try (InputStream inputStream = contentResolver.openInputStream(uri);
-                 OutputStream outputStream = new FileOutputStream(outFile)) {
-                if (inputStream == null) return;
-                IOUtils.copy(inputStream, outputStream);
-                outputStream.flush();
-            } catch (IOException e) {
-                Tools.showErrorRemote("Error", e);
-                ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
-                return;
-            }
             try {
+                try (InputStream inputStream = contentResolver.openInputStream(uri);
+                     OutputStream outputStream = new FileOutputStream(outFile)) {
+                    if (inputStream == null) throw new IOException("Cannot open selected file");
+                    IOUtils.copy(inputStream, outputStream);
+                    outputStream.flush();
+                }
                 modpackApi.installLocalModpack(fileName, outFile, null);
-            } catch (IOException e) {
+            } catch (Throwable e) {
                 Tools.showErrorRemote("Error", e);
             } finally {
                 outFile.delete();
@@ -134,6 +132,7 @@ public class SearchModFragment extends Fragment implements ModItemAdapter.Search
         if (isModSearchMode()) {
             mSearchFilters.isModpack = false;
             modpackApi = new ModrinthModApi();
+            applyInstanceDefaults();
         } else {
             mSearchFilters.isModpack = true;
             modpackApi = new CommonApi(context.getString(R.string.curseforge_api_key));
@@ -240,16 +239,33 @@ public class SearchModFragment extends Fragment implements ModItemAdapter.Search
         mSearchEditText.setHint(hint.toString());
     }
 
+    /** По умолчанию каталог модов смотрит на выбранный профиль. */
+    private void applyInstanceDefaults() {
+        if (!isModSearchMode()) return;
+        try {
+            net.kdt.pojavlaunch.instances.Instance instance =
+                    net.kdt.pojavlaunch.instances.Instances.loadSelectedInstance();
+            if (instance == null) return;
+            String versionId = MoJsonExtras.normalizeVersionId(instance.versionId);
+            if (!mSearchFilters.hasMcVersion()) {
+                String mcVersion = ModVersionUtils.extractMcVersion(versionId);
+                if (mcVersion != null) mSearchFilters.mcVersion = mcVersion;
+            }
+            if (!mSearchFilters.hasModLoader()) {
+                String loader = ModVersionUtils.detectLoader(versionId);
+                if (loader != null) mSearchFilters.modLoader = loader;
+            }
+        } catch (Exception ignored) {}
+    }
+
     /** Загрузчик, который уже стоит у выбранного профиля (чтобы не искать «не то») */
     @Nullable
     private String detectInstanceModLoader() {
         try {
-            net.kdt.pojavlaunch.instances.Instance instance = net.kdt.pojavlaunch.instances.Instances.loadSelectedInstance();
-            if (instance == null || instance.versionId == null) return null;
-            String id = instance.versionId.toLowerCase();
-            if (id.contains("neoforge")) return "neoforge";
-            if (id.contains("fabric") || id.contains("quilt")) return "fabric";
-            if (id.contains("forge")) return "forge";
+            net.kdt.pojavlaunch.instances.Instance instance =
+                    net.kdt.pojavlaunch.instances.Instances.loadSelectedInstance();
+            if (instance == null) return null;
+            return ModVersionUtils.detectLoader(MoJsonExtras.normalizeVersionId(instance.versionId));
         } catch (Exception ignored) {}
         return null;
     }

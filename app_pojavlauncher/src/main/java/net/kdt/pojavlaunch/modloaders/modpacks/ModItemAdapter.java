@@ -62,6 +62,7 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     private SearchResult mCurrentResult;
     private boolean mLastPage;
     private boolean mTasksRunning;
+    private int mSearchGeneration = 0;
 
 
     public ModItemAdapter(Resources resources, ModpackApi api, SearchResultCallback callback) {
@@ -81,9 +82,13 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             mTaskInProgress.cancel(true);
             mTaskInProgress = null;
         }
+        final int generation = ++mSearchGeneration;
         this.mSearchFilters = searchFilters;
+        this.mCurrentResult = null;
+        this.mModItems = MOD_ITEMS_EMPTY;
         this.mLastPage = false;
-        mTaskInProgress = new SelfReferencingFuture(new SearchApiTask(mSearchFilters, null))
+        notifyDataSetChanged();
+        mTaskInProgress = new SelfReferencingFuture(new SearchApiTask(mSearchFilters, null, generation))
                 .startOnExecutor(PojavApplication.sExecutorService);
     }
 
@@ -127,8 +132,9 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     }
 
     private void loadMoreResults() {
-        if(mTaskInProgress != null) return;
-        mTaskInProgress = new SelfReferencingFuture(new SearchApiTask(mSearchFilters, mCurrentResult))
+        if (mTaskInProgress != null || mSearchFilters == null || mLastPage) return;
+        mTaskInProgress = new SelfReferencingFuture(
+                new SearchApiTask(mSearchFilters, mCurrentResult, mSearchGeneration))
                 .startOnExecutor(PojavApplication.sExecutorService);
     }
 
@@ -205,9 +211,13 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                          * If we didn't use a Future, we would have extended a ViewHolder with completely unrelated content
                          * or with an error that has never actually happened
                          */
-                        mModDetail = (mModpackApi instanceof ModrinthModApi)
-                                ? ((ModrinthModApi) mModpackApi).getModDetails(mModItem, mOuterSearchFilters())
-                                : mModpackApi.getModDetails(mModItem);
+                        try {
+                            mModDetail = (mModpackApi instanceof ModrinthModApi)
+                                    ? ((ModrinthModApi) mModpackApi).getModDetails(mModItem, mOuterSearchFilters())
+                                    : mModpackApi.getModDetails(mModItem);
+                        } catch (Throwable throwable) {
+                            mModDetail = null;
+                        }
                         System.out.println(mModDetail);
                         Tools.runOnUiThread(() -> {
                             /*
@@ -276,17 +286,24 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
         /** Display extended info/interaction about a modpack */
         private void setStateDetailed(ModDetail detailedItem) {
-            if(detailedItem != null) {
+            if (detailedItem != null && detailedItem.versionNames != null
+                    && detailedItem.versionNames.length > 0) {
                 setInstallEnabled(true);
                 mExtendedErrorTextView.setVisibility(View.GONE);
                 mVersionAdapter.setObjects(Arrays.asList(detailedItem.versionNames));
                 mExtendedSpinner.setAdapter(mVersionAdapter);
+                SearchFilters filters = mOuterSearchFilters();
+                if (filters != null && filters.hasMcVersion()) {
+                    int compatibleIndex = detailedItem.findVersionIndex(filters.mcVersion);
+                    if (compatibleIndex >= 0) mExtendedSpinner.setSelection(compatibleIndex, false);
+                }
             } else {
-                closeDetailedView();
                 setInstallEnabled(false);
+                mExtendedErrorTextView.setText(R.string.mod_versions_unavailable);
                 mExtendedErrorTextView.setVisibility(View.VISIBLE);
                 mExtendedSpinner.setAdapter(null);
                 mVersionAdapter.setObjects(null);
+                openDetailedView();
             }
         }
 
@@ -355,55 +372,68 @@ public class ModItemAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     private class SearchApiTask implements SelfReferencingFuture.FutureInterface {
         private final SearchFilters mSearchFilters;
         private final SearchResult mPreviousResult;
+        private final int mGeneration;
 
-        private SearchApiTask(SearchFilters searchFilters, SearchResult previousResult) {
+        private SearchApiTask(SearchFilters searchFilters, SearchResult previousResult, int generation) {
             this.mSearchFilters = searchFilters;
             this.mPreviousResult = previousResult;
+            this.mGeneration = generation;
         }
 
         @SuppressLint("NotifyDataSetChanged")
         @Override
         public void run(Future<?> myFuture) {
-            SearchResult result = mModpackApi.searchMod(mSearchFilters, mPreviousResult);
+            if (mGeneration != mSearchGeneration) return;
+            SearchResult result;
+            try {
+                result = mModpackApi.searchMod(mSearchFilters, mPreviousResult);
+            } catch (Throwable throwable) {
+                result = null;
+            }
+            if (mGeneration != mSearchGeneration) return;
             ModItem[] resultModItems = result != null ? result.results : null;
-            if(resultModItems != null && resultModItems.length != 0 && mPreviousResult != null) {
+            if (resultModItems != null && resultModItems.length != 0 && mPreviousResult != null) {
                 ModItem[] newModItems = new ModItem[resultModItems.length + mModItems.length];
                 System.arraycopy(mModItems, 0, newModItems, 0, mModItems.length);
                 System.arraycopy(resultModItems, 0, newModItems, mModItems.length, resultModItems.length);
                 resultModItems = newModItems;
             }
+            final SearchResult resultForUi = result;
             ModItem[] finalModItems = resultModItems;
             Tools.runOnUiThread(() -> {
-                if(myFuture.isCancelled()) return;
+                if (myFuture.isCancelled() || mGeneration != mSearchGeneration) return;
                 mTaskInProgress = null;
-                if(finalModItems == null) {
+                if (finalModItems == null) {
+                    mLastPage = true;
+                    if (mPreviousResult == null) mModItems = MOD_ITEMS_EMPTY;
                     mSearchResultCallback.onSearchError(SearchResultCallback.ERROR_INTERNAL);
-                }else if(finalModItems.length == 0) {
-                    if(mPreviousResult != null) {
-                        mLastPage = true;
-                        notifyItemChanged(mModItems.length);
-                        mSearchResultCallback.onSearchFinished();
-                        return;
-                    }
-                    mSearchResultCallback.onSearchError(SearchResultCallback.ERROR_NO_RESULTS);
-                }else{
-                    mSearchResultCallback.onSearchFinished();
-                }
-                mCurrentResult = result;
-                if(finalModItems == null) {
-                    mModItems = MOD_ITEMS_EMPTY;
                     notifyDataSetChanged();
                     return;
                 }
-                if(mPreviousResult != null) {
-                    int prevLength = mModItems.length;
-                    mModItems = finalModItems;
-                    notifyItemChanged(prevLength);
-                    notifyItemRangeInserted(prevLength+1, mModItems.length);
-                }else {
-                    mModItems = finalModItems;
+                if (finalModItems.length == 0) {
+                    mCurrentResult = resultForUi;
+                    if (resultForUi != null && resultForUi.hasMore) {
+                        // A raw page can become empty after source-side filtering.
+                        mLastPage = false;
+                        notifyDataSetChanged();
+                        loadMoreResults();
+                        return;
+                    }
+                    mLastPage = true;
+                    if (mPreviousResult != null) {
+                        mSearchResultCallback.onSearchFinished();
+                    } else {
+                        mSearchResultCallback.onSearchError(SearchResultCallback.ERROR_NO_RESULTS);
+                    }
                     notifyDataSetChanged();
+                    return;
                 }
+
+                mCurrentResult = resultForUi;
+                mLastPage = !resultForUi.hasMore;
+                mModItems = finalModItems;
+                mSearchResultCallback.onSearchFinished();
+                notifyDataSetChanged();
             });
         }
     }

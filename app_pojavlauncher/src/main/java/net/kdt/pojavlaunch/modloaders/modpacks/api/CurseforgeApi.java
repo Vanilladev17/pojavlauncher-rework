@@ -59,7 +59,8 @@ public class CurseforgeApi implements ModpackApi{
 
     @Override
     public SearchResult searchMod(SearchFilters searchFilters, SearchResult previousPageResult) {
-        CurseforgeSearchResult curseforgeSearchResult = (CurseforgeSearchResult) previousPageResult;
+        CurseforgeSearchResult curseforgeSearchResult = previousPageResult instanceof CurseforgeSearchResult
+                ? (CurseforgeSearchResult) previousPageResult : null;
 
         HashMap<String, Object> params = new HashMap<>();
         params.put("gameId", CURSEFORGE_MC_GAME_ID);
@@ -69,7 +70,7 @@ public class CurseforgeApi implements ModpackApi{
         params.put("sortOrder", "desc");
         if(searchFilters.mcVersion != null && !searchFilters.mcVersion.isEmpty())
             params.put("gameVersion", searchFilters.mcVersion);
-        if(previousPageResult != null)
+        if(curseforgeSearchResult != null)
             params.put("index", curseforgeSearchResult.previousOffset);
 
         JsonObject response = mApiHandler.get("mods/search", params, JsonObject.class);
@@ -77,6 +78,8 @@ public class CurseforgeApi implements ModpackApi{
         JsonArray dataArray = response.getAsJsonArray("data");
         if(dataArray == null) return null;
         JsonObject paginationInfo = response.getAsJsonObject("pagination");
+        if (paginationInfo == null || paginationInfo.get("totalCount") == null
+                || paginationInfo.get("totalCount").isJsonNull()) return null;
         ArrayList<ModItem> modItemList = new ArrayList<>(dataArray.size());
         for(int i = 0; i < dataArray.size(); i++) {
             JsonObject dataElement = dataArray.get(i).getAsJsonObject();
@@ -99,6 +102,8 @@ public class CurseforgeApi implements ModpackApi{
         curseforgeSearchResult.results = modItemList.toArray(new ModItem[0]);
         curseforgeSearchResult.totalResultCount = paginationInfo.get("totalCount").getAsInt();
         curseforgeSearchResult.previousOffset += dataArray.size();
+        curseforgeSearchResult.hasMore = dataArray.size() > 0
+                && curseforgeSearchResult.previousOffset < curseforgeSearchResult.totalResultCount;
         return curseforgeSearchResult;
 
     }

@@ -1,5 +1,11 @@
 package net.kdt.pojavlaunch.modloaders.modpacks.api;
 
+import android.widget.Toast;
+
+import com.kdt.mcgui.ProgressLayout;
+
+import net.kdt.pojavlaunch.R;
+import net.kdt.pojavlaunch.lifecycle.ContextExecutor;
 import net.kdt.pojavlaunch.instances.Instance;
 import net.kdt.pojavlaunch.instances.Instances;
 import net.kdt.pojavlaunch.modloaders.modpacks.api.modloader.LoaderInstaller;
@@ -7,6 +13,8 @@ import net.kdt.pojavlaunch.modloaders.modpacks.models.Constants;
 import net.kdt.pojavlaunch.modloaders.modpacks.models.ModDetail;
 import net.kdt.pojavlaunch.utils.DownloadUtils;
 import net.kdt.pojavlaunch.utils.FileUtils;
+import net.kdt.pojavlaunch.utils.HashUtils;
+import net.kdt.pojavlaunch.progresskeeper.DownloaderProgressWrapper;
 
 import java.io.File;
 import java.io.IOException;
@@ -17,7 +25,7 @@ import java.io.IOException;
  */
 public class ModrinthModApi extends ModrinthApi {
 
-    /** Отдельный «API», который вешает .jar в mods текущего профиля */
+    /** Скачивает мод во временный файл, проверяет SHA-1 и только потом кладёт в mods. */
     @Override
     public LoaderInstaller installModpack(ModDetail modDetail, int selectedVersion) throws IOException {
         if (modDetail == null || modDetail.versionUrls == null
@@ -31,20 +39,61 @@ public class ModrinthModApi extends ModrinthApi {
 
         Instance instance = Instances.loadSelectedInstance();
         if (instance == null) throw new IOException("No selected profile");
-
         File modsDirectory = new File(instance.getGameDirectory(), "mods");
         FileUtils.ensureDirectory(modsDirectory);
         if (!modsDirectory.isDirectory() || !modsDirectory.canWrite()) {
             throw new IOException("Cannot write into mods directory: " + modsDirectory);
         }
 
-        String fileName = sanitizeFileName(modDetail.title);
-        if (!fileName.toLowerCase().endsWith(".jar")) fileName += ".jar";
+        String fileName = null;
+        if (modDetail.versionFileNames != null && selectedVersion < modDetail.versionFileNames.length) {
+            fileName = modDetail.versionFileNames[selectedVersion];
+        }
+        if (fileName == null || fileName.trim().isEmpty()) {
+            fileName = sanitizeFileName(modDetail.title);
+        } else {
+            fileName = sanitizeFileName(fileName);
+        }
+        if (!fileName.toLowerCase().endsWith(".jar") && fileName.lastIndexOf('.') < 0) {
+            fileName += ".jar";
+        }
         File targetFile = uniqueFile(modsDirectory, fileName);
+        File tempFile = new File(targetFile.getAbsolutePath() + ".part");
+        String expectedHash = modDetail.versionHashes != null
+                && selectedVersion < modDetail.versionHashes.length
+                ? modDetail.versionHashes[selectedVersion] : null;
 
-        DownloadUtils.downloadFile(downloadUrl, targetFile);
-        // Лоадер ставить не нужно: мод уже лежит в mods
-        return new InstalledModInstaller(targetFile);
+        try {
+            ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, 0,
+                    R.string.modpack_download_downloading_metadata);
+            DownloadUtils.downloadFileMonitored(downloadUrl, tempFile, new byte[65536],
+                    new DownloaderProgressWrapper(R.string.modpack_download_downloading_metadata,
+                            ProgressLayout.INSTALL_MODPACK));
+            if (!tempFile.isFile() || tempFile.length() == 0) {
+                throw new IOException("Downloaded mod is empty");
+            }
+            if (expectedHash != null && !HashUtils.compareSHA1(tempFile, expectedHash)) {
+                throw new IOException("Mod SHA-1 does not match; download was not installed");
+            }
+            if (targetFile.exists() && !targetFile.delete()) {
+                throw new IOException("Cannot replace existing mod file");
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                throw new IOException("Cannot move downloaded mod into mods directory");
+            }
+            ContextExecutor.executeActivity(activity -> Toast.makeText(activity,
+                    R.string.modpack_install_toast_success, Toast.LENGTH_SHORT).show());
+            return new InstalledModInstaller(targetFile);
+        } catch (IOException e) {
+            tempFile.delete();
+            throw e;
+        } catch (Throwable throwable) {
+            tempFile.delete();
+            throw new IOException("Mod download failed", throwable);
+        } finally {
+            tempFile.delete();
+            ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
+        }
     }
 
     @Override
